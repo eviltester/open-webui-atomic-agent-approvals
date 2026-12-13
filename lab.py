@@ -9,6 +9,7 @@ from pathlib import Path
 import aiohttp
 from aiohttp import web
 
+import alerts
 from bridge import SCOPES, configured
 from configure import save
 
@@ -150,6 +151,40 @@ async def work(http, stack, state):
         stack.append(await start(agent.app, port))
         origins[name] = f"http://127.0.0.1:{port}"
     save(state, owner, channel, tokens, origins, "lab")
+    # Capture requests on loopback. The lab has no internet access or real subscriptions.
+    alerts.PUBLISH_URL = "http://127.0.0.1:9810/"
+    received = []
+    push_key = "tk_" + secrets.token_hex(15)[:29]
+    (state / "private" / "ntfy.token").write_text(push_key)
+    (state / "private" / "ntfy.json").write_text(
+        json.dumps({"webui_origin": "https://chat.example.org", "reminder_seconds": 10})
+    )
+
+    async def capture(request):
+        if request.headers.get("Authorization") != "Bearer " + push_key:
+            raise web.HTTPUnauthorized()
+        received.append(await request.json())
+        return web.json_response({"event": "message"})
+
+    ntfy = web.Application()
+    ntfy.router.add_post("/", capture)
+    stack.append(await start(ntfy, 9810))
+
+    async def expect_alert(title):
+        for _ in range(70):
+            if any(item.get("title") == title for item in received):
+                break
+            await asyncio.sleep(0.25)
+        matches = [item for item in received if item.get("title") == title]
+        assert matches == [
+            {
+                "title": title,
+                "topic": "approvals",
+                "click": f"https://chat.example.org/channels/{channel}",
+                "message": "Review the pending request in Open WebUI.",
+            }
+        ]
+
     appkey = (state / "private" / "app.key").read_text().strip()
 
     def connector():
@@ -196,6 +231,9 @@ async def work(http, stack, state):
     assert [q["label"] for q in a["data"]["app"]["actions"]] == ["Allow once", "Deny"]
     assert not agents["desktop"].calls and not agents["laptop"].calls
     print("PASS  Two independent SSE feeds; distinct cards for identical request IDs")
+    await expect_alert("desktop needs approval")
+    await expect_alert("laptop needs approval")
+    print("PASS  Authenticated ntfy posts contain only generic text and the channel link")
     # The signed card alone is not a credential.
     async with http.post(
         WEB + f"/api/v1/apps/{appid}/interactions",
@@ -207,6 +245,9 @@ async def work(http, stack, state):
     await press(a, "allow_once")
     await wait_for("desktop · Allowed once")
     assert agents["desktop"].calls == [("same-id", "allow-once")] and not agents["laptop"].calls
+    await expect_alert("laptop still needs approval")
+    assert not any(item["title"] == "desktop still needs approval" for item in received)
+    print("PASS  One live reminder for the pending card, none for the accepted decision")
     await press(b, "deny")
     await wait_for("laptop · Denied")
     assert agents["laptop"].calls == [("same-id", "deny")]
@@ -221,6 +262,12 @@ async def work(http, stack, state):
     print("PASS  Stale action blocked before delivery; completed buttons removed")
     agents["laptop"].publish("sensitive", "echo password=should-stay-private")
     redacted = await wait_for("Details withheld")
+    for _ in range(40):
+        if sum(item["title"] == "laptop needs approval" for item in received) == 2:
+            break
+        await asyncio.sleep(0.25)
+    assert sum(item["title"] == "laptop needs approval" for item in received) == 2
+    assert "should-stay-private" not in json.dumps(received)
     assert "should-stay-private" not in json.dumps(redacted)
     assert [q["action_id"] for q in redacted["data"]["app"]["actions"]] == ["deny"]
     print("PASS  Sensitive preview is withheld and cannot be approved")
@@ -232,6 +279,8 @@ async def work(http, stack, state):
     await api(f"apps/{appid}/connect", {})
     agents["desktop"].publish("after-reconnect", "uptime")
     await wait_for("Action: uptime")
+    await asyncio.sleep(1.5)
+    assert sum(item["title"] == "laptop needs approval" for item in received) == 2
     assert sum("Details withheld" in m["content"] for m in await messages()) == 1
     await press(redacted, "deny")
     for _ in range(30):

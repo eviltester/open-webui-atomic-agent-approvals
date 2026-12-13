@@ -1,0 +1,54 @@
+# Optional override. Use alongside compose.yaml.
+services:
+  approvals:
+    networks:
+      - webui
+      - alerts
+  ntfy:
+    image: binwiederhier/ntfy:v2.38.4@sha256:921f9adcb8687d2e72904519b572f7dafdcba51fc37984d0df5466c88ec15559
+    command: ["serve"]
+    user: "${APP_UID:-1000}:${APP_GID:-1000}"
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 192m
+    pids_limit: 96
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=8m
+    volumes:
+      - type: bind
+        source: ./ntfy/private/server.yml
+        target: /etc/ntfy/server.yml
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./ntfy/data
+        target: /var/lib/ntfy
+        bind:
+          create_host_path: false
+    ports:
+      - "127.0.0.1:8789:8080"
+    networks:
+      - alerts
+      - push
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          wget -q -O - http://127.0.0.1:8080/v1/health | grep -q '"healthy":true'
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "2m"
+        max-file: "3"
+networks:
+  alerts:
+    internal: true
+  push: {}

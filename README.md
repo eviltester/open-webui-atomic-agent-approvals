@@ -18,7 +18,7 @@ The connector runs as a separate Docker service. It listens to each agent's even
 
 **What to expect**
 
-- Open the private channel to review a request, even when you started the task in another chat. The app provides no phone push service.
+- Open the private channel to review a request, even when you started the task in another chat. [Optional mobile alerts](NOTIFICATIONS.md) link straight to this channel.
 - Only actions that Atomic Agent gates generate requests. The feed covers all sessions visible to the agent token. Check the machine and preview before deciding.
 - An approval authorises one call. Check the original conversation for the actual result.
 - A sleeping machine can reconnect independently while other machines continue working.
@@ -94,6 +94,12 @@ Connect the app. In the private channel, open the member list, choose **Add Memb
 
 Ask an agent to perform a harmless action that requires approval under your policy. Try **Deny** first. Confirm the result in the initiating chat. Never approve an unfamiliar command just to exercise the buttons.
 
+## Optional mobile alerts
+
+Use [self-hosted ntfy with Web Push](NOTIFICATIONS.md) to receive a generic alert on Android, iPhone or iPad when a new approval card appears. The connector sends one reminder after two minutes if the same request is still pending. No command, session details or approval controls appear in the alert.
+
+This is opt-in. The base installation does not need ntfy. A separate background worker checks the request again before sending an alert, so slow push delivery does not block decisions.
+
 ## How decisions are handled
 
 - The app checks the configured private channel and pins the first matching WebUI installation and app identity in SQLite. It checks the authenticated owner, channel, message, version and one-time ticket on clicks. Typed replies do not grant permission.
@@ -114,8 +120,8 @@ To stop the connector, run `docker compose down` in this repository. To retire i
 
 ## Development
 
-Run `.venv/bin/python -m unittest -v` for the offline tests after installing the locked dependencies. Run `bash lab.sh` for the integration checks. The lab exercises the real WebUI interaction API with simulated [Atomic Agent HTTP endpoints](https://atomicagent.io/docs/reference/serve/). It does not operate a real machine or test browser notifications.
+Run `.venv/bin/python -m unittest -v` for the offline tests after installing the locked dependencies. Run `bash lab.sh` for the integration checks. The lab exercises the real WebUI interaction API with simulated [Atomic Agent HTTP endpoints](https://atomicagent.io/docs/reference/serve/) and a local ntfy receiver. It tests the alert body, reminder and cancellation without contacting a push provider or operating a real machine.
 
 ## Licence
 
-[MIT](LICENSE) © 2026 Alan Richardson. Open WebUI, Atomic Agent and the Python dependencies retain their own licences.
+[MIT](LICENSE) © 2026 Alan Richardson. Open WebUI, Atomic Agent, ntfy and the Python dependencies retain their own licences.

@@ -11,6 +11,7 @@ import aiohttp
 from aiohttp import web
 from oix import App
 
+from alerts import AlertPump, Notifications
 from configure import validate_origins
 from gate import Atomic, Gate
 
@@ -43,7 +44,7 @@ async def retire_stale(host, gate):
             log.warning("%s: stale check deferred (%s)", host, type(exc).__name__)
 
 
-async def supervise(socket, app, gate, feeds):
+async def supervise(socket, app, gate, feeds, session, notifications):
     """Only one trusted Open WebUI installation may use this process."""
     active = None
     while True:
@@ -69,6 +70,10 @@ async def supervise(socket, app, gate, feeds):
                     for name, agent in gate.agents.items():
                         feeds[name] = asyncio.create_task(watch(name, agent, gate, client))
                         feeds[name + "-retire"] = asyncio.create_task(retire_stale(name, gate))
+                    if notifications:
+                        pump = AlertPump(gate, client, session, notifications)
+                        feeds[None] = asyncio.create_task(pump.run())
+                        log.info("ntfy approval alerts enabled")
                 await gate.flush(client)
             await asyncio.sleep(2)
         except asyncio.CancelledError:
@@ -78,11 +83,11 @@ async def supervise(socket, app, gate, feeds):
             await asyncio.sleep(4)
 
 
-async def run_feeds(socket, app, gate):
+async def run_feeds(socket, app, gate, session, notifications):
     while True:
         feeds = {}
         try:
-            await supervise(socket, app, gate, feeds)
+            await supervise(socket, app, gate, feeds, session, notifications)
         finally:
             for task in feeds.values():
                 task.cancel()
@@ -90,7 +95,7 @@ async def run_feeds(socket, app, gate):
         await asyncio.sleep(1)
 
 
-def make_server(owner, channel, app_key, pem, state_path, tokens, *, origins):
+def make_server(owner, channel, app_key, pem, state_path, tokens, *, origins, notifications=None):
     endpoints = validate_origins(origins)
     if not owner or not channel or not tokens or set(tokens) != set(endpoints):
         raise ValueError("A pinned owner, channel and at least one agent are required")
@@ -134,7 +139,7 @@ def make_server(owner, channel, app_key, pem, state_path, tokens, *, origins):
             gate = Gate(state_path, owner, channel, agents)
             app.on("channel.action")(gate.action)
             await socket.start()
-            task = asyncio.create_task(run_feeds(socket, app, gate))
+            task = asyncio.create_task(run_feeds(socket, app, gate, session, notifications))
             try:
                 yield
             finally:
@@ -167,6 +172,7 @@ def configured(private=Path("/run/approvals"), state_path=Path("/state/cards.sql
         state_path,
         {name: (private / (name + ".token")).read_text().strip() for name in origins},
         origins=origins,
+        notifications=Notifications.load(private, cfg["channel_id"]),
     )
 
 
