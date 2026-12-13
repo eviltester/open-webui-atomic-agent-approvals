@@ -1,0 +1,6 @@
+*
+!requirements.lock
+!bridge.py
+!gate.py
+!configure.py
+!Dockerfile
