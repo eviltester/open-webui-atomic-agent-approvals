@@ -261,7 +261,10 @@ async def work(http, stack, state):
     assert len(agents["desktop"].calls) == 1
     print("PASS  Stale action blocked before delivery; completed buttons removed")
     agents["laptop"].publish("sensitive", "echo password=should-stay-private")
-    redacted = await wait_for("Details withheld")
+    redacted = await wait_for("Restricted request")
+    assert "Run a shell command" in redacted["content"]
+    assert "Why only Deny?" in redacted["content"]
+    assert "credentials or private data" in redacted["content"]
     for _ in range(40):
         if sum(item["title"] == "laptop needs approval" for item in received) == 2:
             break
@@ -281,7 +284,7 @@ async def work(http, stack, state):
     await wait_for("Action: uptime")
     await asyncio.sleep(1.5)
     assert sum(item["title"] == "laptop needs approval" for item in received) == 2
-    assert sum("Details withheld" in m["content"] for m in await messages()) == 1
+    assert sum("Restricted request" in m["content"] for m in await messages()) == 1
     await press(redacted, "deny")
     for _ in range(30):
         if any(
@@ -290,6 +293,13 @@ async def work(http, stack, state):
             break
         await asyncio.sleep(0.2)
     assert agents["laptop"].calls == [("same-id", "deny"), ("sensitive", "deny")]
+    latest = next(msg for msg in await messages() if msg["id"] == redacted["id"])
+    assert (
+        "Run a shell command" in latest["content"]
+        and "should-stay-private" not in latest["content"]
+    )
+    assert not latest["data"].get("app", {}).get("actions")
+    print("PASS  Denied receipt keeps the action type across restart without exposing private data")
     assert any(
         m["id"] == redacted["id"] and "Denied" in m.get("content", "") for m in await messages()
     )

@@ -100,6 +100,24 @@ Use [self-hosted ntfy with Web Push](NOTIFICATIONS.md) to receive a generic aler
 
 This is opt-in. The base installation does not need ntfy. A separate background worker checks the request again before sending an alert, so slow push delivery does not block decisions.
 
+## When a card only offers Deny
+
+The connector withholds a command when it cannot show enough detail for an informed approval. A restricted card describes the operation, gives the reason for withholding the preview and explains what denial does. For example, a long article address can resemble a credential.
+
+> **desktop · Restricted request**
+>
+> **Requested**  Run a shell command flagged as high risk by Atomic Agent (Bash)
+>
+> It appears to use curl to fetch web content and save a file under /tmp.
+>
+> **Sites mentioned**  example.org
+>
+> **Why only Deny?**  A long value in a web address could be a secret. The full preview is hidden.
+
+**Deny** refuses the pending call. The larger task may continue. To investigate before deciding, open the matching request in Atomic Agent on the named machine. If the full action is unclear, leave it unapproved.
+
+The hints use fixed action labels and, for certain long web addresses, up to five simple site names found in the preview. They cannot establish which sites a script will actually contact or what else it may do. The connector never fetches the links to generate these hints. The receipt retains the action label and a short session reference. Existing receipts stay unchanged. Mobile alerts still contain only generic text, the machine label and the link to the private channel.
+
 ## How decisions are handled
 
 - The app checks the configured private channel and pins the first matching WebUI installation and app identity in SQLite. It checks the authenticated owner, channel, message, version and one-time ticket on clicks. Typed replies do not grant permission.

@@ -16,6 +16,8 @@ from pathlib import Path
 import aiohttp
 from oix import Action, AppChannelReply
 
+from review import WEB_URL, restricted_text
+
 log = logging.getLogger("approvals")
 ACTIONS = {"allow_once": "allow-once", "deny": "deny"}
 END_STATES = {
@@ -27,12 +29,13 @@ END_STATES = {
     "unknown": "Decision not confirmed. Check the agent before trying again.",
     "blocked": "The agent rejected the decision. No automatic retry.",
 }
-SENSITIVE = re.compile(
+SECRET_MARKERS = (
     r"(?i)atag_|(?:sk|ghp|xox[baprs])[-_][\w-]{6,}|-----BEGIN|"
     r"bearer\s|api[_ -]?key|token\b|auth(?:orization)?\s*[:=]|password|passwd|"
     r"secret|cookie|\.env\b|\.ssh\b|private[_ -]key|/pair/|\bhttps?://[^/\s]+@|"
-    r"(?:^|\s)(?:env|printenv|set)(?:\s|$)|[A-Za-z0-9_+/=-]{48,}"
+    r"(?:^|\s)(?:env|printenv|set)(?:\s|$)"
 )
+SENSITIVE = re.compile(SECRET_MARKERS + r"|[A-Za-z0-9_+/=-]{48,}")
 UNSAFE_TEXT = re.compile(
     r"[\x00-\x08\x0b-\x1f\x7f\u200b-\u200f\u202a-\u202e\u2060-\u206f]|\x60\x60\x60|<@|@(?:everyone|here)\b"
 )
@@ -66,6 +69,34 @@ def valid(data):
 class Card:
     content: str
     choices: tuple[str, ...]
+    review_summary: str | None = None
+
+
+def restriction(data, preview, text, raw_segments):
+    """Pick an explanation without weakening the original denial checks."""
+    if data.get("secretInput") or data.get("question"):
+        return "input"
+    if data.get("commandUnreadable"):
+        return "unreadable"
+    if data.get("previewTruncated") or TRUNCATED.search(preview):
+        return "truncated"
+    if not preview.strip():
+        return "missing"
+    if len(text) > 3500:
+        return "too_long"
+    if UNSAFE_TEXT.search(text):
+        return "format"
+    combined = text + "\n" + raw_segments
+    if SENSITIVE.search(combined):
+        if (
+            len(combined) <= 32768
+            and any(SENSITIVE.search(link[0]) for link in WEB_URL.finditer(preview))
+            and not re.search(SECRET_MARKERS, combined)
+            and not SENSITIVE.search(WEB_URL.sub(" ", combined))
+        ):
+            return "long_url"
+        return "sensitive"
+    return None
 
 
 def render(host: str, data: dict) -> Card:
@@ -101,22 +132,10 @@ def render(host: str, data: dict) -> Card:
         if v
     )
     raw_segments = json.dumps([data.get("commandArgv"), data.get("commandSegments")])
-    if (
-        not preview.strip()
-        or len(text) > 3500
-        or data.get("commandUnreadable")
-        or data.get("previewTruncated")
-        or UNSAFE_TEXT.search(text)
-        or SENSITIVE.search(text + "\n" + raw_segments)
-        or TRUNCATED.search(preview)
-        or data.get("secretInput")
-        or data.get("question")
-    ):
-        return Card(
-            title + "\n\nDetails withheld because the preview is incomplete, "
-            "sensitive or cannot be displayed safely. Only denial is available.",
-            ("deny",),
-        )
+    blocked = restriction(data, preview, text, raw_segments)
+    if blocked:
+        content, summary = restricted_text(host, ref, data, preview, blocked, SENSITIVE)
+        return Card(content, ("deny",), summary)
     fence = chr(96) * 3
     return Card(
         f"{title}\n\n{fence}text\n{text}\n{fence}\n\nAllow once applies only to this request.",
@@ -239,6 +258,12 @@ class Gate:
                 state TEXT NOT NULL, synced INTEGER DEFAULT 0, created INTEGER);
             UPDATE cards SET state='unknown' WHERE state='sending';
         """)
+        # Older cards have no context to recover. Save only a fixed action label
+        # and a short session digest for new restricted cards, never the preview.
+        if not any(
+            col[1] == "review_summary" for col in self.db.execute("PRAGMA table_info(cards)")
+        ):
+            self.db.execute("ALTER TABLE cards ADD COLUMN review_summary TEXT")
         self.lock = asyncio.Lock()
         self.jobs = set()
         self.online = set()
@@ -285,8 +310,8 @@ class Gate:
             msg = await client.create_message(self.channel, content=card.content, actions=actions)
             self.db.execute(
                 """INSERT OR REPLACE INTO cards
-                (ref, host, fingerprint, nonce, message, etag, state, created)
-                VALUES (?,?,?,?,?,?,?,?)""",
+                (ref, host, fingerprint, nonce, message, etag, state, created, review_summary)
+                VALUES (?,?,?,?,?,?,?,?,?)""",
                 (
                     ref,
                     host,
@@ -296,6 +321,7 @@ class Gate:
                     str(msg["etag"]),
                     "pending" if actions else "notice",
                     int(time.time()),
+                    card.review_summary,
                 ),
             )
             log.info("%s: posted request %s", host, ref[:8])
@@ -305,6 +331,8 @@ class Gate:
 
     async def sync_one(self, client, row):
         text = f"**{row['host']} · {END_STATES[row['state']]}**"
+        if row["review_summary"]:
+            text += f"\n\n{row['review_summary']}"
         try:
             await client.update_message(row["message"], etag=row["etag"], content=text, actions=[])
         except Exception as exc:

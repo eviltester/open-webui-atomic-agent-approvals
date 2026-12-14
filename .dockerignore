@@ -2,6 +2,7 @@
 !requirements.lock
 !bridge.py
 !gate.py
+!review.py
 !alerts.py
 !configure.py
 !Dockerfile
